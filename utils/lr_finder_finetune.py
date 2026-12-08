@@ -54,7 +54,7 @@ import argparse
 import numpy as np
 import torch
 
-import finetune as ft
+import ia_stability.train_cnn as ft
 
 
 def parse_lrfind_args(argv):

@@ -1,145 +1,13 @@
 """
-Fine-tune a pretrained AE encoder (trained by train_ae.py) for a
-downstream prediction task on a SEPARATE dataset of CTA .nii.gz volumes with
-a target value in a CSV (e.g. aneurysm diameter, or any other numeric/
-categorical column -- --target_column is configurable, not hardcoded).
+Train a CNN (the encoder of MONAI's AutoEncoder + a prediction head) on CTA patches or
+aneurysm masks, for classification or regression.
 
-What this reuses vs. what's new:
-  - Model architecture is rebuilt via train_ae.build_model() from the
-    pretrained run's config.json, and weights are loaded from its
-    checkpoint -- guarantees the encoder here is bit-for-bit the same
-    architecture that was actually trained, no risk of drift.
-  - Intensity normalization (--normalize/--norm_hu_min/--norm_hu_max) is
-    read from that SAME config.json, not re-specified -- this is important:
-    the encoder learned a specific input distribution, and re-guessing the
-    normalization window here would silently degrade transfer.
-  - If the pretrained run used top-k sparsity (--sparsity topk in
-    train_ae.py), that SAME masking is reapplied here during fine-tuning
-    by default -- see --reapply_topk_sparsity. This matters especially for
-    later explainability work: if the downstream head is trained on the
-    FULL unmasked latent, any feature-attribution/interpretability analysis
-    done on it would be explaining a representation the encoder was never
-    actually optimized to produce as a final output -- the top-k mask is
-    part of what makes the trained sparse units meaningful (each active
-    unit competed to be selected), and skipping it here would let the head
-    lean on units that only ever saw sparse, inconsistent gradient signal
-    during pretraining.
-  - A new prediction head sits on top of the encoder's latent output --
-    --pool_type controls how the latent is aggregated first (avg/
-    masked_avg/dual -- masked_avg/dual use a real segmentation mask, when
-    one exists, to weight pooling toward the region of interest), and
-    --head_type controls the head itself (mlp,
-    the default Linear->ReLU->Dropout->Linear, or linear, a single
-    layer with no hidden nonlinearity -- see --head_type's help for why
-    you might want either). Supports staged fine-tuning (train the head
-    with the encoder frozen first, then unfreeze for end-to-end fine-tuning
-    at a smaller encoder LR) -- generally more stable than fine-tuning
-    everything from a randomly-initialized head from step 0.
-  - --mask_injection is a SEPARATE, independent mechanism from --pool_type
-    above -- instead of (or alongside) using a mask at the pooling stage,
-    it can be concatenated as a second input channel straight into the
-    encoder ('concat', needs --in_channels 2 -- only --model_type scratch
-    can build this shape) or substituted entirely for the real patch
-    ('mask_only', a sanity-check ablation). See --mask_injection's help
-    for the full reasoning and how it interacts with --pool_type.
-  - --model_type finetuned warm-starts the encoder from a PREVIOUS
-    finetune.py run's checkpoint (not train_ae.py's) -- the old run's
-    prediction head is discarded and a fresh one built for the new task.
-    Useful for sequential task transfer (e.g. an encoder fine-tuned on
-    volume, then warm-started again for a related target).
-  - --target_columns (plural) switches to MULTI-target regression: several
-    targets predicted at once from one shared encoder+pooling pass, each
-    with its own small per-target head (see MultiTargetHead), so you can
-    directly compare which targets are learnable and, with --head_type
-    linear, read off per-target channel weights for interpretability.
-    --target_column (singular) is unaffected and still used whenever
-    --target_columns isn't passed.
+  --model_type scratch      randomly initialised, trained end-to-end (the CNNs in the thesis)
+  --model_type pretrained   start from an encoder pretrained with train_ae.py, frozen or fine-tuned
 
-Downstream data format assumption (please verify against your actual data):
-  --data_dir contains .nii.gz files, one per sample, already cropped/
-  resampled the same way as the pretraining patches (i.e. this script does
-  NOT re-locate an aneurysm coordinate within a full brain scan -- that's
-  extract_ia_patches.py's job). If your downstream .nii.gz files vary in
-  voxel shape or spacing from the pretraining patches, this script will
-  resample (--target_spacing_mm, optional) and center-crop/pad
-  (--patch_size_vox) to match what the encoder expects -- but it does NOT
-  re-center on anatomy, so make sure your downstream crops are already
-  reasonably centered before relying on this.
-
-Usage:
-    python finetune_downstream.py \
-        --run_dir runs/ae_v1 \
-        --data_dir downstream_data/patches \
-        --labels_csv downstream_data/labels.csv \
-        --id_column SeriesInstanceUID --target_column diameter_mm \
-        --task regression \
-        --output_dir runs/finetune_diameter_v1 \
-        --finetune_mode staged --freeze_epochs 10 \
-        --epochs 100 --batch_size 16
-
-    # Multi-target regression (compare several targets against each other,
-    # with per-target linear readouts for interpretability):
-    python finetune_downstream.py \
-        --run_dir runs/ae_v1 \
-        --data_dir downstream_data/patches \
-        --labels_csv downstream_data/labels.csv \
-        --id_column SeriesInstanceUID \
-        --target_columns "Aneurysm volume (V)" UndulationIndex theta_1 \
-        --task regression --head_type linear \
-        --log_transform_target "Aneurysm volume (V)" \
-        --output_dir runs/finetune_multitarget_v1 \
-        --finetune_mode staged --freeze_epochs 10 \
-        --epochs 100 --batch_size 16
-    # (--log_transform_target here only log1p's volume -- UndulationIndex/
-    # theta_1 stay raw. Pass --log_transform_target with NO names after it
-    # to log-transform every target in --target_columns instead; omit the
-    # flag entirely for none of them.)
-
-    # CT-FM (third-party foundation model, project-lighter/ct_fm_feature_extractor):
-    python finetune_downstream.py \
-        --model_type ctfm \
-        --data_dir downstream_data/patches \
-        --labels_csv downstream_data/labels.csv \
-        --id_column id --target_column volume_mm3 \
-        --task regression --log_transform_target \
-        --input_norm hu \
-        --finetune_mode staged --freeze_epochs 10 \
-        --output_dir runs/ctfm_volume_v1
-
-*** CT-FM (--model_type ctfm) CAVEATS -- READ BEFORE TRUSTING RESULTS ***
-- Needs the lighter_zoo package (pip install lighter_zoo --break-system-packages)
-  and network access on first run to download weights from HuggingFace Hub
-  (cached locally afterward).
-- --norm_hu_min/--norm_hu_max/--normalize are automatically overridden to
-  CT-FM's own documented HU window (-1024 to 2048) -- the pretrained
-  weights are calibrated to that exact convention, same reasoning as
-  reading normalization from a train_ae.py pretrained run rather than
-  re-guessing it. Still requires --input_norm hu to actually take effect.
-- Patch size is NOT officially established for this model -- there is an
-  open, unanswered question on the model's own HuggingFace discussion page
-  asking exactly this. Your existing patch size is architecturally valid
-  (SegResNetDS downsamples by 16x total, so any size divisible by 16
-  works), but whether it's the resolution CT-FM's features are actually
-  good at is unverified -- worth comparing empirically against your
-  existing pretrained/scratch encoders rather than assuming.
-- CT-FM's own documented preprocessing includes an Orientation(axcodes=
-  "SPL") reorientation step that this pipeline does NOT replicate. If
-  CT-FM's pretraining assumed a consistent anatomical orientation, this
-  could degrade transfer quality in a way that would be easy to miss.
-  Not currently implemented -- worth deciding deliberately whether to
-  pursue as a follow-up rather than assuming it's a non-issue.
-
-Code layout: this file holds the run logic (build_run, run_epoch, main); the
-building blocks live in ft_utils/ (keep that folder next to this file):
-  ft_utils/cli.py         all command-line arguments
-  ft_utils/preprocess.py  image I/O, HU window, resampling, crop/pad
-  ft_utils/masks.py       mask channels + thresholds/union/dilation/sphere,
-                          context-ablation regions, pre-flight checks
-  ft_utils/data.py        records, labels, splits, DownstreamDataset, loaders
-  ft_utils/model.py       encoders, heads, optimiser
-  ft_utils/metrics.py     losses, metrics, per-case predictions CSV
-Other scripts import the building blocks from ft_utils directly; only
-build_run / run_epoch / set_seed are imported from this file.
+Example (image CNN, as in the thesis):
+    python train_cnn.py --model_type scratch --task classification \\
+        --data_dir <patch_dir> --labels_csv <labels.csv> --output_dir runs_rupture/cls/<CONFIG>/seed0
 """
 
 import json
@@ -152,11 +20,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-# ft_utils/ and train_ae.py live next to this file.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ft_utils.cli import parse_args
-from ft_utils.data import (
+from cnn_utils.cli import parse_args
+from cnn_utils.data import (
     aux_active,
     build_dataloaders,
     resolve_class_names,
@@ -164,19 +31,19 @@ from ft_utils.data import (
     resolve_positive_class,
     target_names_for,
 )
-from ft_utils.masks import (
+from cnn_utils.masks import (
     context_ablation_active,
     context_mask_suffixes,
     context_mask_thresholds,
     effective_n_mask_channels,
 )
-from ft_utils.metrics import (
+from cnn_utils.metrics import (
     classification_prob_metrics,
     get_loss_fn,
     regression_epoch_metrics,
     write_classification_predictions,
 )
-from ft_utils.model import (
+from cnn_utils.model import (
     EncoderWithHead,
     MultiTargetHead,
     PredictionHead,

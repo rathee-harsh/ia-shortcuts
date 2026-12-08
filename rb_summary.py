@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Royal Brisbane transfer result: AUROC (stable vs unstable) of the Bo-trained shape models
-(radiomics LR / GBT, mask-only CNN per seed and seed mean), with a stratified bootstrap 95% CI.
+RBWH transfer result: AUROC (stable vs unstable) of the Bo-trained shape models (shape-feature
+LR, shape-only CNN per seed and seed mean), with a stratified bootstrap 95% CI.
 
 Usage:
-  python rb_summary.py --pred_root runs_rupture/handcrafted_rb --models rad_shape_lr rad_shape_gbt \
+  python rb_summary.py --pred_root runs_rupture/handcrafted_rb --models rad_shape_lr \\
       --cnn_root runs_rupture/cls --cnn S_scratch
 """
 import os

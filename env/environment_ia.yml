@@ -1,0 +1,36 @@
+# Main environment: CNN training/evaluation, Grad-CAM, patch extraction, statistics.
+# Built into the container as /opt/conda/envs/ia (the default 'python').
+# Pin versions to the ones used for the thesis runs (conda list on Triton) before the
+# final build, so the image is reproducible and results stay comparable.
+name: ia
+channels:
+  - conda-forge          # conda-forge has the CUDA packages too; the nvidia channel is not needed
+dependencies:
+  - python=3.12
+  - pip
+  # PyTorch ecosystem
+  - pytorch
+  - pytorch-gpu
+  - torchmetrics
+  - torchvision
+  - monai
+  # imaging / IO
+  - simpleitk
+  - pydicom
+  - nibabel
+  - numpy
+  - scipy
+  - pandas
+  - scikit-learn         # 'sklearn' is not a conda package name
+  - scikit-image         # gradcam_rupture.py (frangi)
+  - matplotlib-base      # gradcam_rupture.py figures
+  - einops
+  # only if some imported module needs them (grep the code before removing):
+  - vtk
+  - numpy-stl
+  - py7zr
+  - torchaudio
+  - torchvision-extra-decoders
+  # lighter_zoo (CT-FM) is pip-only and not used in the thesis; add under pip: only if needed
+  #- pip:
+  #    - lighter-zoo

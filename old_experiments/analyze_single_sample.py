@@ -69,13 +69,13 @@ import SimpleITK as sitk
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from eval_finetune import build_records, resolve_pretrain_cfg, load_model, EvaluationDataset
-from ia_stability.utils.analyze_global_features import (
+from analyze_global_features import (
     analyze_one_sample,
     assert_analyzable_run,
     resolve_target_selection,
     destandardize_prediction,
 )
-from ft_utils.preprocess import get_named_mask_path
+from cnn_utils.preprocess import get_named_mask_path
 
 
 def parse_args():

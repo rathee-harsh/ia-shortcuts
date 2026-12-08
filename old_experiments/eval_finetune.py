@@ -51,8 +51,8 @@ from scipy.stats import pearsonr, spearmanr
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ft_utils.preprocess import load_and_preprocess
-from ft_utils.masks import (
+from cnn_utils.preprocess import load_and_preprocess
+from cnn_utils.masks import (
     context_ablation_active,
     compute_context_keep,
     load_mask_channels,
@@ -63,8 +63,8 @@ from ft_utils.masks import (
     validate_context_masks,
     validate_injection_masks,
 )
-from ft_utils.data import build_records, split_all_records
-from ft_utils.model import (
+from cnn_utils.data import build_records, split_all_records
+from cnn_utils.model import (
     build_arch_cfg,
     build_architecture,
     free_decoder_if_unused,
@@ -75,7 +75,7 @@ from ft_utils.model import (
     CTFMEncoder,
     CTFM_HF_REPO,
 )
-from ft_utils.metrics import classification_prob_metrics
+from cnn_utils.metrics import classification_prob_metrics
 
 
 # -------------------------------------------------------------------------

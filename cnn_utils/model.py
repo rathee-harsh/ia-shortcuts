@@ -1,8 +1,6 @@
 """
 Encoders, prediction heads and optimiser: loading/constructing the AE (or CT-FM)
 encoder, PredictionHead / MultiTargetHead, EncoderWithHead, AdamW param groups.
-
-Part of the ft_utils package used by finetune.py.
 """
 import os
 from types import SimpleNamespace
@@ -10,40 +8,114 @@ from types import SimpleNamespace
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
-from train_ae import apply_topk_sparsity, build_model
-
-VAE_REMOVED_MSG = (
-    "the VAE (MONAI AutoencoderKL) encoder option has been removed -- train_ae.py now only "
-    "trains the plain AutoEncoder ('ae'). A pretrained run or fine-tuning run whose "
-    "config.json says model_type/encoder_arch 'vae' (or has no such field, which in the old "
-    "train_ae.py meant the 'vae' default) can no longer be loaded here; re-pretrain with the "
-    "current train_ae.py (--model_type ae) or use --model_type scratch."
-)
+from monai.networks.nets import AutoEncoder
 
 
 def _require_ae(arch, where):
     if str(arch).lower() != "ae":
-        raise ValueError(f"{where}: architecture is {arch!r}, but " + VAE_REMOVED_MSG)
+        raise ValueError(f"{where}: encoder architecture is {arch!r}, but expected 'ae'")
 
 
 # --------------------------------------------------------------------------
-# Model: pretrained encoder + new prediction head# --------------------------------------------------------------------------
-# Model: pretrained encoder + new prediction head
+# Model
 # --------------------------------------------------------------------------
+
+HEAD_NUM_CHANNELS = {"ia": 1, "vessel": 1, "axis": 3}
+
+def n_recon_channels(args):
+    """Decoder channels devoted to reconstruction: 1 for the CTA image (the
+    default, and what every cfg object without an `input_source` means), or
+    one per mask/vessel input channel for --input_source mask/vessel/
+    mask_vessel (each input channel is reconstructed, as a logit)."""
+    if getattr(args, "input_source", "image") == "image":
+        return 1
+    return int(getattr(args, "in_channels", 1))
+
+def head_slices(args):
+    """Output-channel slices of the decoder output, in the fixed order
+    recon, ia, vessel, axis (only enabled heads present). Returns
+    (dict name -> slice, total_out_channels)."""
+    n_rec = n_recon_channels(args)
+    slices, c = {"recon": slice(0, n_rec)}, n_rec
+    for name in ("ia", "vessel", "axis"):
+        if name in args.aux_heads:
+            n = HEAD_NUM_CHANNELS[name]
+            slices[name] = slice(c, c + n)
+            c += n
+    return slices, c
+
+def apply_topk_sparsity(z, k, activity_accumulator=None):
+    """Zero out everything except the top-k activations (by magnitude) in
+    the FLATTENED latent, independently per sample. Keeps original signed
+    values for the selected units (the decoder needs real values, not just
+    a mask). Gradients flow normally through the selected units; unselected
+    units get zero gradient for this step (standard hard-sparsity masking).
+
+    activity_accumulator: optional 1D float tensor, length == the flattened
+    per-sample latent size (total_latent_size). When given, this call adds
+    (in place, no-grad) how many samples in THIS batch selected each flat
+    position into their top-k. Accumulated across a whole epoch by the
+    caller (run_epoch), a position that ends the epoch still at count 0 was
+    never selected for any sample all epoch -- a "dead" unit, which
+    received zero gradient the entire epoch and is a known failure mode of
+    top-k sparse autoencoders (see --track_topk_activity). Purely a
+    diagnostic side effect -- never affects the returned tensor or any
+    gradient.
+    """
+    b = z.shape[0]
+    flat = z.reshape(b, -1)
+    k = min(k, flat.shape[1])
+    _, topk_idx = flat.abs().topk(k, dim=1)
+    mask = torch.zeros_like(flat)
+    mask.scatter_(1, topk_idx, 1.0)
+    if activity_accumulator is not None:
+        with torch.no_grad():
+            activity_accumulator += mask.sum(dim=0)
+    return (flat * mask).reshape(z.shape)
+
+def build_model(args):
+    channels = tuple(int(c) for c in args.channels.split(","))
+    # Decoder output channels: recon (+ IA + vessel + 3 axis, whichever heads
+    # are enabled). Only the LAST decoder layer depends on this; the encoder
+    # (and therefore anything you transfer downstream) is unaffected.
+    _, n_out_channels = head_slices(args)
+
+    # MONAI's AutoEncoder has no separate narrow-bottleneck / projection
+    # layer: its "latent" is just the raw output of the last --channels stage
+    # (e.g. 64 channels for the default 32,64,64).
+    strides = tuple(int(s) for s in args.strides.split(","))
+    if len(strides) != len(channels):
+        raise ValueError(
+            f"--strides must have one entry per --channels stage "
+            f"({len(channels)} expected, got {len(strides)})"
+        )
+    # MONAI's AutoEncoder ends in convT(-> out_channels) + InstanceNorm +
+    # PReLU + a residual unit, i.e. its very last stage runs at
+    # `out_channels` width. That's harmless for a single CTA reconstruction
+    # channel (the original setup, kept bit-for-bit when no aux heads are
+    # requested), but with several head channels it would squeeze every head
+    # through a tiny, instance-normalised few-channel feature map. So when
+    # aux heads are on -- or when the reconstruction itself is a set of
+    # mask/vessel logits (--input_source != image) -- the AutoEncoder decodes
+    # to a full-width feature map (channels[0]) and a 1x1x1 conv 'heads'
+    # layer, appended to model.decode, produces the final output channels.
+    # (encode.* / intermediate.* parameter names are unaffected.)
+    multi_head = n_out_channels > 1 or getattr(args, "input_source", "image") != "image"
+    model = AutoEncoder(
+        spatial_dims=3,
+        in_channels=getattr(args, "in_channels", 1),
+        out_channels=channels[0] if multi_head else 1,
+        channels=channels,
+        strides=strides,
+        num_res_units=args.num_res_blocks,
+    )
+    if multi_head:
+        model.decode.add_module("heads", nn.Conv3d(channels[0], n_out_channels, kernel_size=1))
+    return model
+
 
 class PretrainedEncoder(nn.Module):
-    """Wraps the loaded AE and exposes just its encoder as a plain
-    forward(x) -> spatial latent (B, C', D', H', W'): encode() followed by
-    the (identity-width) intermediate stage -- deterministic.
-
-    If the pretrained run used top-k sparsity, that SAME masking (via
-    train_ae.apply_topk_sparsity, not a reimplementation) is reapplied here
-    when reapply_topk_sparsity=True -- so fine-tuning (and later
-    explainability analysis) operates on the actual sparse representation
-    the encoder was optimized to produce, not the full latent including
-    units that got inconsistent gradient signal during pretraining (since
-    they were rarely selected into the top-k)."""
+    # Exposes the AE's encoder (encode + intermediate) as forward(x) -> latent, with optional top-k masking.
 
     def __init__(self, full_model, model_type="ae", sparsity="none", topk_k=None, reapply_topk_sparsity=True):
         super().__init__()
@@ -135,17 +207,6 @@ class PredictionHead(nn.Module):
             mlp_in_channels = in_channels
 
         if head_type == "linear":
-            # Pure linear readout -- no hidden layer, no nonlinearity, no
-            # dropout. Two motivations: (1) interpretability -- weights
-            # map directly and unambiguously to "how much does each
-            # pooled channel contribute to the prediction", with no ReLU-
-            # induced mixing/interaction to reason through, the cleanest
-            # possible readout to pair with gradient-based attribution.
-            # (2) a genuine performance comparison -- when the encoder is
-            # fine-tuned end-to-end, it does most of the work of making
-            # features linearly readable, so a hidden layer's marginal
-            # benefit over a linear readout is an empirical question worth
-            # actually testing, not assuming.
             self.mlp = nn.Sequential(
                 nn.Flatten(),
                 nn.Linear(mlp_in_channels, out_dim),
@@ -209,36 +270,10 @@ class PredictionHead(nn.Module):
 class MultiTargetHead(nn.Module):
     """Multi-target regression head for --target_columns: ONE pooling pass
     (identical avg/masked_avg/dual semantics to PredictionHead -- see that
-    class for the reasoning behind each pool_type), then a SEPARATE small
-    readout module per target, concatenated to (B, n_targets).
+    class for the reasoning behind each pool_type).
 
-    Deliberately separate per-target readouts rather than one shared
-    nn.Linear(pooled_dim, n_targets) multi-output layer:
-      - head_type="linear": mathematically IDENTICAL either way -- each
-        output row of a shared linear layer only ever receives gradient
-        from its own target's loss term, so there is no actual difference.
-        Kept as separate single-row Linear modules anyway, purely so both
-        head_type branches share one code path (uniform indexing into
-        self.heads regardless of head_type).
-      - head_type="mlp": NOT identical, and this is the one that matters.
-        A shared hidden layer would force every target's readout through
-        the same fixed-width hidden representation, which (a) reintroduces
-        a capacity-competition-under-a-fixed-budget dynamic one layer past
-        where it's supposed to happen -- we already saw empirically (aux
-        heads under top-k sparsity) that shared capacity under a hard
-        constraint makes objectives compete rather than coexist, and there
-        is no reason to add a second, unintended instance of that same
-        effect in the tiny downstream head -- and (b) makes "this channel/
-        unit corresponds to this target" attribution ambiguous, since any
-        hidden unit could be doing work for several targets at once. This
-        head does capacity-share at the ENCODER (that's the whole point of
-        comparing targets under a shared sparse encoder), not again here.
-        Separate per-target hidden layers cost head_hidden_dim*n_targets
-        more parameters than one shared layer -- cheap relative to the
-        encoder, and each target's readout stays independently
-        interpretable.
-
-    PredictionHead above is left completely untouched by this addition.
+    Separate prediction heads are used for each target in multi-target prediction. 
+    Final output concatenated to (B, n_targets).
     """
 
     def __init__(self, in_channels, hidden_dim, n_targets, pool_type="avg", dropout=0.2,
@@ -311,32 +346,9 @@ class EncoderWithHead(nn.Module):
 
 
 def build_arch_cfg(args):
-    """Builds a config object shaped exactly like train_ae.py's own saved
-    config.json (same attribute names), sourced from CLI args' own
-    encoder_arch/channels/etc rather than reading a pretrained run's
-    config.json from disk. Used for BOTH purposes a pretrain_cfg normally
-    serves: architecture (build_model reads cfg.model_type/channels/etc)
-    and intensity normalization (normalize_volume reads
-    cfg.normalize/norm_hu_min/norm_hu_max).
-
-    Works uniformly for ALL --model_type values: for scratch, args'
-    own encoder_arch/channels/etc came straight from the CLI. For
-    pretrained, main() copies the SAME fields onto args (from the
-    pretrained run's config.json) right after loading it and before this
-    is ever called -- so by the time this runs, args always has everything
-    it needs regardless of where the values originally came from. This is
-    what makes a fine-tuning run's OWN config.json fully self-contained
-    afterward, independent of whether --run_dir still exists later.
-
-    aux_heads is always [] here (never read from CLI args) -- a scratch
-    encoder built for downstream fine-tuning has no IA/vessel/axis decoder
-    heads to train (build_model's head_slices() needs SOME value for this
-    now that train_ae.py supports multi-task decoding; a plain 1-channel
-    reconstruction decoder is all this ever needs, and it's discarded right
-    after construction anyway -- see free_decoder_if_unused). Only
-    --model_type pretrained bypasses this entirely: it loads the pretrained
-    run's OWN raw config.json (whatever aux_heads it actually trained with),
-    not this function.
+    """
+    Instead of reading configuration from a pretrained AE's `config.json`, settings are taken from CLI arguments. 
+    The decoder head is disabled because only the encoder is needed.
     """
     _require_ae(getattr(args, "encoder_arch", "ae"), "build_arch_cfg")
     return SimpleNamespace(
@@ -356,41 +368,17 @@ def build_arch_cfg(args):
 
 
 def build_architecture(cfg):
-    """Pure construction (via train_ae.build_model) -- no side effects, no
-    checkpoint loading, no --run_dir dependency. Deliberately does NOT free
-    the decoder here (see free_decoder_if_unused) -- the two callers need
-    that applied at DIFFERENT points relative to their own checkpoint
-    loading: finetune.py's --model_type pretrained branch loads a RAW
-    train_ae.py checkpoint (decoder weights intact) and must free the
-    decoder AFTER loading it, or the load itself would fail on missing
-    decode.* keys the checkpoint actually has. evaluate.py loads an
-    ALREADY-fine-tuned checkpoint that may have had ITS decoder freed
-    BEFORE it was ever saved (if that run used 'ae') -- so evaluate.py
-    must free its own decoder BEFORE attempting to load that checkpoint,
-    to match key sets exactly. This split exists because getting that
-    ordering wrong (or duplicating the logic in two places, which is what
-    happened before this refactor) is exactly what caused the sparsity-
-    reapplication bug and the decoder state_dict mismatch bug -- both from
-    finetune.py and evaluate.py independently reimplementing the same
-    architecture-construction logic and drifting out of sync.
+    """
+    Builds the model architecture using the configuration returned by build_arch_cfg() or read from a pretrained checkpoint.
+    Does not load the checkpoint weights or remove the decoder.
     """
     return build_model(cfg)
 
 
 def free_decoder_if_unused(full_model, cfg):
-    """Frees full_model's decoder IN PLACE (AE only -- the VAE no longer exists; see
-    build_architecture's docstring for why this is a separate step, not
-    bundled into construction, and why callers must apply it at the right
-    point relative to their own checkpoint loading).
-
-    The decoder half is never called anywhere in EncoderWithHead's forward
-    path -- gradients never reach it, so PyTorch's optimizer skips it
-    entirely (params with grad=None are never updated or weight-decayed).
-    It's purely dead memory. Safe to free (confirmed directly from MONAI
-    source: self.encode/self.intermediate/self.decode are plain submodule
-    attributes -- deleting self.decode doesn't touch encode/intermediate at
-    all). This also removes the 1x1x1 'decode.heads' conv that train_ae.py
-    appends for aux-head / mask-input runs.
+    """
+    Removes the unused decoder from the AE model to free memory, since only the encoder is used during fine-tuning. 
+    This also removes any auxiliary decoder heads.
     """
     _require_ae(getattr(cfg, "model_type", "ae"), "free_decoder_if_unused")
     if hasattr(full_model, "decode"):

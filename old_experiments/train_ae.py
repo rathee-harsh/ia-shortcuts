@@ -9,6 +9,10 @@ reusing the encoder for downstream prediction/classification tasks.
 launch scripts that pass `--model_type ae` keep working; 'ae' is the only
 accepted value.)
 
+The model, the augmentations shared with train_cnn.py and the companion-file
+check live in cnn_utils/ (model.py, augment.py, preprocess.py); this file
+keeps the AE-specific parts (dataset, losses, training loop, RigidAugment3D).
+
 Design choices, and why:
 
   - Plain pixel-wise reconstruction loss (L1/MSE) is dominated by the large,
@@ -48,14 +52,14 @@ Design choices, and why:
       * intensity augmentations (noise / contrast / smooth) are dropped:
         they are defined for HU-normalised CTA, not for label maps.
         Spatial ones (flip / affine / affine_rigid) still apply, jointly to
-        every channel -- same as finetune.py's --mask_injection mask_only.
+        every channel -- same as train_cnn.py's --mask_injection mask_only.
       * --aux_heads ia (with a mask input) or vessel (with a vessel input)
         is rejected: that head would just predict its own input.
       * --filter_degenerate still works and still reads the CTA patch (it is
         a check on the CROP, not on the model input).
-    Downstream, finetune.py reads the saved `input_source` / `input_suffixes`
+    Downstream, train_cnn.py reads the saved `input_source` / `input_suffixes`
     / `in_channels` from this run's config.json and automatically feeds the
-    matching mask/vessel channels (see finetune.py --mask_injection mask_only).
+    matching mask/vessel channels (see train_cnn.py --mask_injection mask_only).
 
   - --normalize hu_window (the default) clips raw HU to a fixed clinical
     window (--norm_hu_min/--norm_hu_max) and rescales to [0, 1] before the
@@ -189,7 +193,6 @@ Usage example:
 """
 
 import os
-import re
 import glob
 import json
 import argparse
@@ -198,20 +201,15 @@ import random
 import numpy as np
 import pandas as pd
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 
-from monai.networks.nets import AutoEncoder
 from monai.losses import SSIMLoss
-from monai.transforms import (
-    Compose,
-    RandFlip,
-    RandAffine,
-    RandGaussianNoise,
-    RandAdjustContrast,
-    RandGaussianSmooth,
-)
+
+from cnn_utils.model import build_model, head_slices, n_recon_channels, apply_topk_sparsity  # noqa: F401
+from cnn_utils.preprocess import is_companion_file
+from cnn_utils.augment import build_intensity_transforms, worker_init_fn as _worker_init_fn
+from cnn_utils.augment import build_spatial_transforms as _build_monai_spatial
 
 
 # --------------------------------------------------------------------------
@@ -446,7 +444,7 @@ def parse_args():
                     help="Stop training if the monitored loss (val total if a val split exists, "
                          "else train total -- same quantity best_model.pt is already checkpointed "
                          "against) doesn't improve for this many epochs (0 = disabled, run all "
-                         "--epochs). Same flag name/semantics as finetune.py's own "
+                         "--epochs). Same flag name/semantics as train_cnn.py's own "
                          "--early_stopping_patience. Particularly useful for a --sparsity topk "
                          "CONTINUATION run (--init_from a converged dense checkpoint): the loss "
                          "spikes right when top-k switches on and needs to re-converge, so watch "
@@ -487,7 +485,7 @@ def parse_args():
               f"--spatial_weight.")
 
     # ---- --input_source: what the encoder sees (saved to config.json so
-    # finetune.py can feed the matching channels downstream) ----
+    # train_cnn.py can feed the matching channels downstream) ----
     args.input_suffixes, args.in_channels = resolve_input_source(args)
     if args.input_source != "image":
         # Aux heads that would just predict their own input are rejected.
@@ -536,10 +534,10 @@ def parse_args():
 
 # --------------------------------------------------------------------------
 # Multi-task bookkeeping: which companion files / output channels are needed
+# (HEAD_NUM_CHANNELS, n_recon_channels and head_slices are in cnn_utils/model.py)
 # --------------------------------------------------------------------------
 
 COMPANION_SUFFIXES = ("_mask", "_vessel", "_axis")   # '<stem><suffix>.npy' next to each patch
-HEAD_NUM_CHANNELS = {"ia": 1, "vessel": 1, "axis": 3}
 
 
 def uses_spatial_mask_weight(args):
@@ -557,30 +555,6 @@ def need_vessel_file(args):
 
 def need_axis_file(args):
     return "axis" in args.aux_heads
-
-
-def n_recon_channels(args):
-    """Decoder channels devoted to reconstruction: 1 for the CTA image (the
-    default, and what every cfg object without an `input_source` means), or
-    one per mask/vessel input channel for --input_source mask/vessel/
-    mask_vessel (each input channel is reconstructed, as a logit)."""
-    if getattr(args, "input_source", "image") == "image":
-        return 1
-    return int(getattr(args, "in_channels", 1))
-
-
-def head_slices(args):
-    """Output-channel slices of the decoder output, in the fixed order
-    recon, ia, vessel, axis (only enabled heads present). Returns
-    (dict name -> slice, total_out_channels)."""
-    n_rec = n_recon_channels(args)
-    slices, c = {"recon": slice(0, n_rec)}, n_rec
-    for name in ("ia", "vessel", "axis"):
-        if name in args.aux_heads:
-            n = HEAD_NUM_CHANNELS[name]
-            slices[name] = slice(c, c + n)
-            c += n
-    return slices, c
 
 
 def set_seed(seed):
@@ -699,85 +673,21 @@ class RigidAugment3D:
 
 
 def build_spatial_transforms(aug_names, translate_vox=4.0, rotate_vectors=False):
-    """Spatial-only augmentations (flip/affine/affine_rigid). These get
-    applied jointly to a stacked [patch, spatial_weight] array so the
-    weight map is carried along through any rotation/translation --
-    otherwise a fixed weight template would drift out of alignment with
-    the aneurysm after affine augmentation. Returns None if no spatial aug
-    requested.
+    """Spatial augmentations (flip/affine/affine_rigid); None if none requested.
 
-    affine vs affine_rigid: 'affine' includes a +/-5% random SCALE
-    perturbation (scale_range below) -- completely safe for THIS module's
-    own reconstruction pretraining (the "target" IS the augmented image
-    itself, so there's no separate label to mismatch), but NOT safe for
-    finetune.py fine-tuning on a target that's a physical SIZE measurement
-    (volume, diameter, neck width, etc.) -- scaling the image changes the
-    aneurysm's APPARENT size in that patch without correspondingly
-    adjusting the (fixed, unmodified) label, silently introducing a
-    systematic image/label mismatch specifically for size-based
-    regression targets. 'affine_rigid' is rotation + translation only
-    (scale_range explicitly zeroed), safe for size-based regression
-    targets while still getting most of affine's benefit. Classification
-    targets, or regression targets that AREN'T a raw physical measurement,
-    can safely use either.
-
-    rotate_vectors=True (needed when the vessel-axis head is on) returns a
-    RigidAugment3D instead of a MONAI Compose: it applies the same kinds of
-    transform but also rotates the axis tensor field consistently. Its
-    __call__ signature is (stacked, tensor_channels) and it returns a plain
-    numpy array.
+    rotate_vectors=False: the MONAI transforms from cnn_utils/augment.py (shared with
+    train_cnn.py; 'affine' includes a +/-5% scale, 'affine_rigid' does not).
+    rotate_vectors=True (needed when the vessel-axis head is on): a RigidAugment3D,
+    which applies the same kinds of transform but also rotates the axis tensor field
+    consistently. Its __call__ signature is (stacked, tensor_channels) and it returns
+    a plain numpy array.
     """
-    if not aug_names or aug_names == ["none"]:
-        return None
-
     if rotate_vectors:
-        if not any(a in aug_names for a in ("flip", "affine", "affine_rigid")):
+        if not aug_names or aug_names == ["none"] or \
+                not any(a in aug_names for a in ("flip", "affine", "affine_rigid")):
             return None
         return RigidAugment3D(aug_names, translate_vox=translate_vox)
-
-    tfs = []
-    if "flip" in aug_names:
-        tfs.append(RandFlip(prob=0.5, spatial_axis=0))
-        tfs.append(RandFlip(prob=0.5, spatial_axis=1))
-        tfs.append(RandFlip(prob=0.5, spatial_axis=2))
-    if "affine" in aug_names:
-        tfs.append(RandAffine(
-            prob=0.7,
-            rotate_range=(0.15, 0.15, 0.15),   # radians, ~8.6 degrees max per axis
-            translate_range=(translate_vox,) * 3,   # voxels; keeps aneurysm off-center sometimes
-            scale_range=(0.05, 0.05, 0.05),
-            padding_mode="border",
-        ))
-    if "affine_rigid" in aug_names:
-        tfs.append(RandAffine(
-            prob=0.7,
-            rotate_range=(0.15, 0.15, 0.15),   # radians, ~8.6 degrees max per axis
-            translate_range=(translate_vox,) * 3,   # voxels; keeps aneurysm off-center sometimes
-            scale_range=(0.0, 0.0, 0.0),       # explicitly NO scale -- see docstring
-            padding_mode="border",
-        ))
-    return Compose(tfs) if tfs else None
-
-
-def build_intensity_transforms(aug_names, noise_std=0.02):
-    """Intensity-only augmentations. Applied ONLY to the patch (never to the
-    spatial weight map -- noise/contrast/smoothing on a weight map would be
-    meaningless). `noise_std` should match whatever scale normalization
-    leaves the data in (~0.02 for [0,1]-normalized, ~15.0 for raw HU)."""
-    if not aug_names or aug_names == ["none"]:
-        return None
-
-    tfs = []
-    if "noise" in aug_names:
-        tfs.append(RandGaussianNoise(prob=0.3, mean=0.0, std=noise_std))
-    if "contrast" in aug_names:
-        tfs.append(RandAdjustContrast(prob=0.3, gamma=(0.8, 1.2)))
-    if "smooth" in aug_names:
-        tfs.append(RandGaussianSmooth(
-            prob=0.2, sigma_x=(0.25, 1.0), sigma_y=(0.25, 1.0), sigma_z=(0.25, 1.0)
-        ))
-
-    return Compose(tfs) if tfs else None
+    return _build_monai_spatial(aug_names, translate_vox=translate_vox)
 
 
 def make_spatial_weight_np(shape_dhw, sigma_frac=0.25, floor=0.2):
@@ -887,7 +797,7 @@ class IAPatchDataset(Dataset):
     as before): when non-empty (e.g. ["_mask"], ["_vessel"], or
     ["_mask", "_vessel"]), the CTA file is NOT loaded for the model input at
     all -- "image" becomes the stacked companion channel(s), in this order,
-    each clipped to [0, 1] (same preprocessing finetune.py's load_mask_array
+    each clipped to [0, 1] (same preprocessing train_cnn.py's load_mask_array
     applies to the same files downstream, so train/finetune inputs match).
     The patch shape is then taken from the first companion file. HU
     normalization and intensity augmentation are skipped (they are CTA-only).
@@ -1006,30 +916,6 @@ class IAPatchDataset(Dataset):
         return {k: torch.as_tensor(np.ascontiguousarray(v), dtype=torch.float32) for k, v in out.items()}
 
 
-_COMPANION_RE = re.compile(r"_(mask|vessel|vesselness|axis|artery)(_[A-Za-z0-9]+)*$")   # also versioned: _vesselness_v2
-
-
-def is_companion_file(path, extra_suffixes=()):
-    """True for '<stem>_mask.npy', '<stem>_vessel.npy', '<stem>_vesselness.npy', '<stem>_vesselness_v2.npy',
-    '<stem>_axis.npy', ... and for any '<stem><suffix>.npy' with a suffix in extra_suffixes.
-
-    Strips '.npy' or '.nii.gz' before matching -- without stripping '.gz'
-    too, '<stem>_mask.nii.gz' would never match (the regex anchors on
-    end-of-string with '$', and '.nii.gz' would still be trailing). This
-    only mattered once finetune.py started reusing this function for its
-    own build_records(), which (unlike train_ae.py's own patch_dir) also
-    supports .nii.gz patches.
-    """
-    base = os.path.basename(path)
-    if base.endswith(".npy"):
-        stem = base[:-len(".npy")]
-    elif base.endswith(".nii.gz"):
-        stem = base[:-len(".nii.gz")]
-    else:
-        stem = base
-    return bool(_COMPANION_RE.search(stem)) or any(stem.endswith(x) for x in extra_suffixes if x)
-
-
 def split_files(patch_dir, val_split, seed, val_prefix=None, exclude_prefix=None, extra_companion_suffixes=()):
     # Exclude '_mask.npy' companion files (extract_bo_original_dataset.py
     # saves image and mask patches side by side in the same directory) --
@@ -1104,43 +990,6 @@ def filter_degenerate_files(files, norm_hu_min, norm_hu_max, hu_threshold, max_f
         print(f"[filter_degenerate] dropped-patch list saved to {report_path}")
 
     return kept
-
-
-def _worker_init_fn(worker_id):
-    """Reseed each DataLoader worker's MONAI Randomizable transforms every epoch.
-
-    BUG FIX: MONAI Randomizable transforms (RandFlip, RandAffine, RandGaussianNoise,
-    RandAdjustContrast, RandGaussianSmooth -- built ONCE in build_spatial_transforms/
-    build_intensity_transforms, in the main process) each hold a private numpy
-    RandomState seeded once at construction. With --num_workers > 0, PyTorch re-forks
-    worker processes from that SAME unadvanced parent-process copy of the transforms
-    at the start of every epoch, so without an explicit reseed here, every worker
-    replays the IDENTICAL augmentation decision sequence every single epoch -- only
-    which physical patch lands in which sequence slot changes epoch to epoch, via the
-    (correctly reseeded) shuffle sampler. Confirmed via live reproduction: a
-    standalone RandFlip(prob=0.5) inside a DataLoader(num_workers=2) produced the
-    bit-for-bit identical flip pattern across 3 consecutive epochs; the same setup
-    with num_workers=0 (no forking, transforms advance naturally in the main process)
-    varied genuinely every epoch. This means every AE pretraining run in this
-    project so far (dense and sparse alike, whenever num_workers>0 -- the default) has
-    trained on far less augmentation diversity than --augmentations intended.
-
-    torch.initial_seed() is already unique per worker AND per epoch (PyTorch draws a
-    fresh base_seed from the DataLoader's own generator every time __iter__() is
-    called, i.e. every epoch, and derives each worker's seed from it) -- deriving the
-    reseed from it, rather than a fixed value, is what actually restores genuine
-    epoch-to-epoch and worker-to-worker variation instead of just moving the freeze to
-    a different fixed pattern.
-    """
-    worker_info = torch.utils.data.get_worker_info()
-    seed = torch.initial_seed() % (2 ** 32)
-    np.random.seed(seed)
-    random.seed(seed)
-    dataset = worker_info.dataset
-    for attr in ("spatial_transform", "intensity_transform"):
-        tf = getattr(dataset, attr, None)
-        if tf is not None and hasattr(tf, "set_random_state"):
-            tf.set_random_state(seed=seed)
 
 
 def build_dataloaders(args):
@@ -1268,49 +1117,8 @@ def weighted_recon_loss(recon, target, weight, loss_type="l1"):
 
 
 # --------------------------------------------------------------------------
-# Model
+# Model (build_model and apply_topk_sparsity are in cnn_utils/model.py)
 # --------------------------------------------------------------------------
-
-def build_model(args):
-    channels = tuple(int(c) for c in args.channels.split(","))
-    # Decoder output channels: recon (+ IA + vessel + 3 axis, whichever heads
-    # are enabled). Only the LAST decoder layer depends on this; the encoder
-    # (and therefore anything you transfer downstream) is unaffected.
-    _, n_out_channels = head_slices(args)
-
-    # MONAI's AutoEncoder has no separate narrow-bottleneck / projection
-    # layer: its "latent" is just the raw output of the last --channels stage
-    # (e.g. 64 channels for the default 32,64,64).
-    strides = tuple(int(s) for s in args.strides.split(","))
-    if len(strides) != len(channels):
-        raise ValueError(
-            f"--strides must have one entry per --channels stage "
-            f"({len(channels)} expected, got {len(strides)})"
-        )
-    # MONAI's AutoEncoder ends in convT(-> out_channels) + InstanceNorm +
-    # PReLU + a residual unit, i.e. its very last stage runs at
-    # `out_channels` width. That's harmless for a single CTA reconstruction
-    # channel (the original setup, kept bit-for-bit when no aux heads are
-    # requested), but with several head channels it would squeeze every head
-    # through a tiny, instance-normalised few-channel feature map. So when
-    # aux heads are on -- or when the reconstruction itself is a set of
-    # mask/vessel logits (--input_source != image) -- the AutoEncoder decodes
-    # to a full-width feature map (channels[0]) and a 1x1x1 conv 'heads'
-    # layer, appended to model.decode, produces the final output channels.
-    # (encode.* / intermediate.* parameter names are unaffected.)
-    multi_head = n_out_channels > 1 or getattr(args, "input_source", "image") != "image"
-    model = AutoEncoder(
-        spatial_dims=3,
-        in_channels=getattr(args, "in_channels", 1),
-        out_channels=channels[0] if multi_head else 1,
-        channels=channels,
-        strides=strides,
-        num_res_units=args.num_res_blocks,
-    )
-    if multi_head:
-        model.decode.add_module("heads", nn.Conv3d(channels[0], n_out_channels, kernel_size=1))
-    return model
-
 
 def load_init_weights(model, path, device="cpu"):
     """Partially load a state_dict (e.g. the RSNA-pretrained AE) into `model`,
@@ -1343,36 +1151,6 @@ def infer_latent_shape(model, args, patch_shape):
     with torch.no_grad():
         latent = model.intermediate(model.encode(dummy))
     return tuple(latent.shape[1:])  # drop batch dim -> (C', D', H', W')
-
-
-def apply_topk_sparsity(z, k, activity_accumulator=None):
-    """Zero out everything except the top-k activations (by magnitude) in
-    the FLATTENED latent, independently per sample. Keeps original signed
-    values for the selected units (the decoder needs real values, not just
-    a mask). Gradients flow normally through the selected units; unselected
-    units get zero gradient for this step (standard hard-sparsity masking).
-
-    activity_accumulator: optional 1D float tensor, length == the flattened
-    per-sample latent size (total_latent_size). When given, this call adds
-    (in place, no-grad) how many samples in THIS batch selected each flat
-    position into their top-k. Accumulated across a whole epoch by the
-    caller (run_epoch), a position that ends the epoch still at count 0 was
-    never selected for any sample all epoch -- a "dead" unit, which
-    received zero gradient the entire epoch and is a known failure mode of
-    top-k sparse autoencoders (see --track_topk_activity). Purely a
-    diagnostic side effect -- never affects the returned tensor or any
-    gradient.
-    """
-    b = z.shape[0]
-    flat = z.reshape(b, -1)
-    k = min(k, flat.shape[1])
-    _, topk_idx = flat.abs().topk(k, dim=1)
-    mask = torch.zeros_like(flat)
-    mask.scatter_(1, topk_idx, 1.0)
-    if activity_accumulator is not None:
-        with torch.no_grad():
-            activity_accumulator += mask.sum(dim=0)
-    return (flat * mask).reshape(z.shape)
 
 
 def forward_model(model, patch, args, activity_accumulator=None):

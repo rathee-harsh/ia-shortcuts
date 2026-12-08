@@ -1,0 +1,20 @@
+# Radiomics environment (pyradiomics needs numpy<2). Only radiomics_features.py runs here;
+# radiomics_baseline.py / rb_summary.py use the main env. Built as /opt/conda/envs/radiomics.
+# pyradiomics itself is installed in conda.def (%post): it is not on conda-forge, and the PyPI
+# version that builds (3.0.1) needs Python <= 3.11 and --no-build-isolation. That is why this
+# env is separate from the main one (Python 3.12).
+name: radiomics
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy<2
+  - pandas
+  - simpleitk
+  - pywavelets
+  - pykwalify
+  - six
+  - setuptools
+  - wheel
+  - versioneer
+  - pip

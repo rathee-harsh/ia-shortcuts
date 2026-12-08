@@ -48,6 +48,7 @@ from types import SimpleNamespace
 
 import warnings
 
+from cnn_utils import data as _ftd, masks as _ftk, metrics as _ftx
 import numpy as np
 import pandas as pd
 import torch
@@ -58,13 +59,10 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import roc_auc_score
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ft_utils import data as _ftd, masks as _ftk, metrics as _ftx, model as _ftm  # noqa: E402
+from cnn_utils import model as _ftm  # noqa: E402
 ft = SimpleNamespace(**{k: v for mod in (_ftm, _ftd, _ftk, _ftx) for k, v in vars(mod).items()
                         if not k.startswith("__")})
-try:                                                   # renamed on the cluster
-    from eval_external_rupture import build_model      # noqa: E402
-except ImportError:                                    # pragma: no cover
-    from eval_external import build_model              # noqa: E402
+from eval_external_rupture import build_model      # noqa: E402
 from radiomics_baseline import Prep, transform         # noqa: E402  (same preprocessing as the baselines)
 
 warnings.filterwarnings("ignore", message=".*penalty.*", category=FutureWarning)

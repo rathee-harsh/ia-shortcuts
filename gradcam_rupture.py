@@ -45,7 +45,7 @@ Outputs (<out_dir>/<CONFIG>/<set>/):
 Re-analysis without a GPU: --from_maps reads cams/<id>.npy of an earlier --save_maps run
 (no models are rebuilt; PNGs are redrawn; prob_ruptured is taken from the earlier regions.csv).
 
-CAVEATS (write them in the thesis):
+CAVEATS:
   * resolution: the last encoder layer of the 4x stride-2 encoder is 4^3 for a 64^3 patch, i.e.
     one Grad-CAM cell = 8 mm. The default layer is therefore the second-to-last (8^3, 4 mm);
     use --layer to change it. Either way, Grad-CAM is coarse and only indicative.
@@ -65,6 +65,7 @@ import copy
 import argparse
 from types import SimpleNamespace
 
+from cnn_utils import data as _ftd, masks as _ftk, metrics as _ftx
 import numpy as np
 import pandas as pd
 import torch
@@ -73,7 +74,7 @@ from scipy.ndimage import distance_transform_edt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import torch.nn.functional as F                                               # noqa: E402
 from monai.visualize import GradCAM, GradCAMpp                                # noqa: E402
-from ft_utils import data as _ftd, masks as _ftk, metrics as _ftx, model as _ftm  # noqa: E402
+from cnn_utils import model as _ftm  # noqa: E402
 ft = SimpleNamespace(**{k: v for mod in (_ftm, _ftd, _ftk, _ftx) for k, v in vars(mod).items()
                         if not k.startswith("__")})
 from eval_external_rupture import build_model                                 # noqa: E402

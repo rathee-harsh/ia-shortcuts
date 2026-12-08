@@ -1,36 +1,30 @@
 #!/usr/bin/env python3
 """
-PyRadiomics feature extraction, following Xie et al. 2023 (Front Neurol 14:1126949):
-PyRadiomics (van Griethuysen et al. 2017) on the CTA patch + aneurysm segmentation, the seven
-standard feature classes on the ORIGINAL image (no wavelet/LoG filters):
+PyRadiomics feature extraction (van Griethuysen et al. 2017) on the CTA patch, with the
+aneurysm mask as the region of interest. The seven standard feature classes on the original
+image (no wavelet/LoG filters):
     shape (3D), firstorder, glcm, glrlm, glszm, ngtdm, gldm      (14 + 18 + 24 + 16 + 16 + 5 + 14 = 107)
-Xie et al. report 136 'radiomics features'; the difference is PyRadiomics' 'diagnostics_*' outputs
-(image/mask meta-data such as the mask bounding box). Those are NOT image features -- the bounding
-box is only the aneurysm's position inside the patch -- so they are dropped here.
+PyRadiomics' 'diagnostics_*' outputs (image/mask meta-data such as the mask bounding box) are
+not image features and are dropped.
 
-Region: the aneurysm mask only (column prefix 'ia__'), as in Xie et al. Nothing outside the
-aneurysm is extracted.
+Region: the aneurysm mask only (column prefix 'ia__').
 
 Intensity (--window):
-    xie   (default)  WL 40 / WW 110 HU, i.e. clip to [-15, 95] HU, as in Xie et al. NOTE this is a
-                     brain/haemorrhage window: contrast-filled lumen (>95 HU) is clipped flat, blood
-                     (50-90 HU) keeps its full contrast.
+    L,U              clip to [L, U] HU, e.g. 0,600 (standard window) or 120,600 (blood-blind window)
     raw              no clipping (HU as stored)
-    L,U              any other clip range in HU, e.g. 0,600
+    xie   (default)  WL 40 / WW 110 HU, i.e. clip to [-15, 95] HU
 Discretisation: PyRadiomics' default fixed bin width (25), or --bin_width / --bin_count.
 Voxels: the patches are already isotropic (--spacing_mm, default 0.5 mm); no resampling.
-(Xie et al. resampled to 0.39 mm -- report the difference.)
 
 Output: <out_dir>/<set>_radiomics.csv with columns case_id, ruptured (no/yes/blank),
-n_vox_<region>, then <region>__<class>_<feature>. One row per
-patch; failed regions are NaN (logged), never dropped silently.
+n_vox_<region>, then <region>__<class>_<feature>. One row per patch; failed regions are NaN
+(logged), never dropped silently.
 
 Usage:
-  python radiomics_features.py --out_dir runs_rupture/radiomics --workers 8 \\
+  python radiomics_features.py --out_dir runs_rupture/radiomics --workers 8 --window 0,600 \\
     --set internal=/path/bo/patches_05_32=/path/bo/labels_with_rupture.csv \\
     --set boext=/path/bo/external/patches_05_32=runs_rupture/external_labels/boext_labels.csv \\
-    --set cmha=/path/cmha/patches_05_32=runs_rupture/external_labels/cmha_labels.csv \\
-    [--window xie|raw|L,U]
+    --set cmha=/path/cmha/patches_05_32=runs_rupture/external_labels/cmha_labels.csv
 """
 import os
 import re

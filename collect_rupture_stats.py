@@ -1,45 +1,39 @@
 #!/usr/bin/env python3
 """
-Collect rupture-status results from finetune.py runs (runs_rupture/cls/<CONFIG>/seed<N>/),
-frozen_finetune.py probes (runs_rupture/probes/<CONFIG>/), the radiomics baselines
-(runs_rupture/handcrafted*/<MODEL>/, e.g. handcrafted/ and handcrafted_120/) and fusion models
-(runs_rupture/combined/<MODEL>/) into tables.
+Collect rupture-status results into tables: the CNN runs (runs_rupture/cls/<CONFIG>/seed<N>/)
+and the radiomics baselines (runs_rupture/handcrafted*/<MODEL>/, e.g. handcrafted/ for the
+0-600 HU window and handcrafted_120/ for 120-600 HU).
 
-Everything is recomputed from the per-case *_predictions.csv files (columns case_id,
-label, prob_positive), so every number uses the same definitions regardless of which
-script produced it. Any '*predictions*.csv' under a run directory is picked up
-(e.g. val_predictions.csv, test_predictions.csv, external_predictions.csv, or
-eval_finetune.py outputs written into a sub-folder); the split name is taken from the
-file name / relative path. train_predictions.csv is skipped.
+Everything is recomputed from the per-case *_predictions.csv files (columns case_id, label,
+prob_positive), so every number uses the same definitions regardless of which script produced
+it. Any '*predictions*.csv' under a run directory is picked up (val_predictions.csv,
+eval/<set>_predictions.csv, ...); the split name is taken from the file name / relative path.
+train_predictions.csv is skipped.
 
 Radiomics folders other than 'handcrafted' get their folder name appended to the config, so
 models with the same name do not overwrite each other: handcrafted/rad_all_lr -> rad_all_lr,
-handcrafted_120/rad_all_lr -> rad_all_lr__handcrafted_120. handcrafted_lc (learning-curve
-subsets) is skipped.
+handcrafted_120/rad_all_lr -> rad_all_lr__handcrafted_120.
 
 Outputs (in --out_dir):
   per_run_metrics.csv     one row per run x split: n, n_pos, AUROC (+ patient-clustered
-                          bootstrap 95% CI), AUPRC, Brier; for cls runs also best epoch,
-                          epochs run, train/val AUROC at the best epoch (overfitting gap);
-                          for probes the chosen C and whether it hit the grid edge.
+                          bootstrap 95% CI), AUPRC, Brier; for CNN runs also best epoch,
+                          epochs run and train/val AUROC at the best epoch.
   config_summary.csv      one row per config x split: seeds found, AUROC mean / SD / min /
                           max across seeds, and the SEED-ENSEMBLE (mean probability per
                           case) AUROC with bootstrap CI, AUPRC, Brier.
-  comparisons.csv         paired comparisons between configs on the same cases:
-                          ensemble dAUROC with patient-clustered paired-bootstrap CI and
-                          p-value, DeLong p-value (case-level), and across seeds:
-                          per-seed dAUROC mean/SD, how many seeds agree in sign, paired
-                          t-test p (seeds matched by number).
+  comparisons.csv         paired comparisons between configs on the same cases: ensemble
+                          dAUROC with patient-clustered paired-bootstrap CI and p-value,
+                          DeLong p-value, per-seed agreement.
   ensemble_predictions/   per config x split: case_id, label, mean prob (and per-seed probs).
   summary.md              the main tables in readable form.
 
-NOTE: 'val' is Bo Ts, which was used for checkpoint selection (cls) and for choosing C
-(probes) -- it is optimistically biased. Report test / external splits as the clean numbers.
+NOTE: 'val' is Bo Ts, which was used for checkpoint selection and for choosing C -- it is
+optimistically biased. Report the external splits as the clean numbers.
 
 Usage:
   python collect_rupture_stats.py --root runs_rupture --out_dir runs_rupture/summary
-  # extra comparisons (config names as they appear in the folders), A minus B:
-  python collect_rupture_stats.py --compare C_keep_r5:C_keep_r0 --compare probe:ctfm_full:probe:ctfm_keep0
+  # extra comparison (config names as in the folders), A minus B:
+  python collect_rupture_stats.py --compare C_keep_r5:C_keep_r0
 """
 import os
 import re

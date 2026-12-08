@@ -109,7 +109,7 @@ from eval_finetune import (
     load_model,
     EvaluationDataset,
 )
-from ft_utils.data import split_all_records
+from cnn_utils.data import split_all_records
 
 
 def parse_args():

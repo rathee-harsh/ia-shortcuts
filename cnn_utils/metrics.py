@@ -2,15 +2,13 @@
 Losses and metrics: classification/regression loss construction (incl. class
 weights), threshold-free classification metrics, per-epoch regression/
 classification metric summaries and the per-case predictions CSV.
-
-Part of the ft_utils package used by finetune.py.
 """
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 
-from ft_utils.data import record_case_id
+from data import record_case_id
 
 
 def classification_prob_metrics(labels, probs, positive_idx=None):
@@ -82,8 +80,7 @@ PCT_ERROR_EPS = 1e-6
 
 
 def classification_predictions_df(case_ids, labels, probs, preds, args, split):
-    """Per-case predictions table (the single schema used by finetune.py,
-    eval_finetune.py-compatible tooling and frozen_features_logreg.py):
+    """Per-case predictions table (used by all evaluation scripts). Columns:
     case_id, split, label (1 = positive class for binary; class index
     otherwise), prob_positive (binary), true_class, pred_class, prob_<class>."""
     names = list(args.class_names_resolved)

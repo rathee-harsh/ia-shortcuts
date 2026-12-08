@@ -1,0 +1,53 @@
+Bootstrap: docker
+From: condaforge/miniforge3:latest
+
+# Container for the IA pipeline on Triton and SECDATA, with two conda environments:
+#   ia         (default) CNN training/evaluation, Grad-CAM, patch extraction, statistics
+#   radiomics  pyradiomics feature extraction (numpy<2)
+# Usage:
+#   apptainer exec --nv env.sif python train_cnn.py ...                          # ia env
+#   apptainer exec env.sif /opt/conda/envs/radiomics/bin/python radiomics_features.py ...
+# Pattern from the SECDATA guide and AaltoRSE's secdata-llm-container. Build on Triton with
+# smoke/triton_build.sh. Pin the miniforge tag and package versions for the final build.
+
+%files
+  environment_ia.yml /opt/environment_ia.yml
+  environment_radiomics.yml /opt/environment_radiomics.yml
+
+%post
+  set -e
+  export PATH=/opt/conda/bin:$PATH
+  # C compiler for building pyradiomics
+  apt-get update && apt-get install -y --no-install-recommends build-essential
+  rm -rf /var/lib/apt/lists/*
+
+  # builds usually run without a GPU; let the solver pick CUDA builds of PyTorch anyway
+  # mamba (included in miniforge), as with 'module load mamba' on Triton
+  export CONDA_OVERRIDE_CUDA=12.9
+  mamba env create -y -n ia -f /opt/environment_ia.yml
+  unset CONDA_OVERRIDE_CUDA
+
+  mamba env create -y -n radiomics -f /opt/environment_radiomics.yml
+  # PyPI pyradiomics: 3.0.1 is the newest that builds (the 3.1.0 sdist is missing a C header),
+  # and only on Python <= 3.11 (its setup uses configparser.SafeConfigParser, removed in 3.12)
+  /opt/conda/envs/radiomics/bin/pip install --no-cache-dir --no-build-isolation pyradiomics==3.0.1
+
+  mamba clean -a -y
+  rm -f /opt/environment_*.yml
+
+%environment
+  # 'python' = the ia env's python, so 'apptainer exec env.sif python ...' works without activating
+  export PATH=/opt/conda/envs/ia/bin:/opt/conda/bin:$PATH
+  export CONDA_PREFIX=/opt/conda/envs/ia
+  export RADIOMICS_PYTHON=/opt/conda/envs/radiomics/bin/python
+  export LC_ALL=C.UTF-8
+  export PYTHONUNBUFFERED=1
+  export PYTHONNOUSERSITE=1
+  export MPLBACKEND=Agg
+
+%runscript
+  exec python "$@"
+
+%test
+  python -c "import torch, monai, SimpleITK, skimage, sklearn, pandas, matplotlib; print('ia ok', torch.__version__)"
+  /opt/conda/envs/radiomics/bin/python -c "import radiomics, numpy; from radiomics import cMatrices, featureextractor; assert numpy.__version__ < '2'; print('radiomics ok', numpy.__version__)"

@@ -4,8 +4,6 @@ matching, class encoding), the train/val/test/CV split logic, DownstreamDataset
 (per-sample pipeline: preprocess -> region/mask channels -> joint spatial
 augmentation -> intensity augmentation -> context fill -> input assembly) and
 build_dataloaders.
-
-Part of the ft_utils package used by finetune.py.
 """
 import glob
 import json
@@ -16,7 +14,7 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from ft_utils.masks import (
+from masks import (
     apply_context_keep,
     compute_context_keep,
     context_ablation_active,
@@ -26,14 +24,8 @@ from ft_utils.masks import (
     validate_context_masks,
     validate_injection_masks,
 )
-from ft_utils.preprocess import get_named_mask_path, load_and_preprocess
-from train_ae import (
-    _worker_init_fn,
-    build_intensity_transforms,
-    build_spatial_transforms,
-    is_companion_file,
-)
-
+from preprocess import get_named_mask_path, is_companion_file, load_and_preprocess
+from augment import build_intensity_transforms, build_spatial_transforms, worker_init_fn
 # --------------------------------------------------------------------------
 # Dataset
 # --------------------------------------------------------------------------
@@ -73,13 +65,6 @@ class DownstreamDataset(Dataset):
             ctx_fill = resolve_context_fill(arr, self.args)
             ctx_keep = compute_context_keep(path, self.args).astype(np.float32)  # EDT or sphere
 
-        # BUG-FREE BY DESIGN: mask_injection and --pool_type's masked_avg/
-        # dual are independent, orthogonal mechanisms -- either can need
-        # the real mask(s), so the gate below checks BOTH rather than only
-        # --pool_type as before. Combining them (e.g. --mask_injection
-        # concat WITH --pool_type dual) is allowed, not forced either way
-        # -- see --mask_injection's CLI help for why that might or might
-        # not make sense to test.
         mask_injection = getattr(self.args, "mask_injection", "none")
         # One array per --mask_suffix entry (or ONE with --mask_union), after
         # --mask_thresholds / --mask_dilate_mm / --mask_shape -- see load_mask_channels.
@@ -109,20 +94,6 @@ class DownstreamDataset(Dataset):
         mask_channel = np.stack(masks, axis=0)  # (n_masks, D, H, W) -- always built, regardless
         # of mask_injection, since masked_avg/dual pooling downstream needs it independently.
 
-        # The actual model INPUT, built according to --mask_injection:
-        #   none (default): patch alone, exactly the previous behavior --
-        #     mask(s) (if used at all) only affect POOLING.
-        #   concat: patch AND all mask channels stacked -- (1 + n_masks)
-        #     input channels total. The encoder must be built with
-        #     --in_channels (1 + len(--mask_suffix)) (see build_model in
-        #     train_ae.py) or this will fail with a shape mismatch.
-        #   mask_only: all mask channels BECOME the entire input, patch
-        #     discarded entirely -- n_masks input channels, no patch
-        #     channel at all. A sanity-check ablation: if the mask(s)
-        #     alone predict nearly as well as the real patch, that's
-        #     directly informative about how much the model actually
-        #     relies on image content vs. just the known region's
-        #     size/shape.
         if mask_injection == "concat":
             x = np.concatenate([arr, mask_channel], axis=0)  # (1 + n_masks, D, H, W)
         elif mask_injection == "mask_only":
@@ -159,10 +130,7 @@ def resolve_class_names(args):
     --data_dir (that matching happens later, in build_records). This must
     run BEFORE config.json gets saved in main(): the mapping needs to
     actually be captured in the self-contained config, not computed too
-    late to be recorded (this was a real bug -- config.json was being
-    written ~80 lines before build_records() ever ran, so
-    class_names_resolved was always None in the saved config despite
-    being set correctly on the in-memory args object).
+    late to be recorded.
 
     If --class_names gives an explicit order, uses that (important since
     the SPECIFIC integer assigned to each class doesn't affect model
@@ -209,9 +177,7 @@ def apply_classification_labels(records, class_names):
     'large', or anything else non-numeric) into its 0-indexed integer class
     label, using the ALREADY-RESOLVED class_names order (see
     resolve_class_names, called earlier in main() so the mapping is
-    captured in config.json before this ever runs). BEFORE this fix,
-    DownstreamDataset's int(target) would crash on any non-numeric label --
-    this is exactly what happened: int('large') has no valid conversion.
+    captured in config.json before this ever runs).
     """
     label_to_idx = {name: i for i, name in enumerate(class_names)}
     encoded_records = []
@@ -228,13 +194,6 @@ def build_records(args):
     df = pd.read_csv(args.labels_csv)
     df[args.id_column] = df[args.id_column].astype(str)
 
-    # Multi-target mode (--target_columns, plural) only ever applies to
-    # regression -- classification's build path (apply_classification_labels
-    # etc.) is single-column by construction. getattr with a None default
-    # means callers whose args namespace predates this flag entirely (e.g.
-    # an OLD finetune run's config.json loaded as a SimpleNamespace by
-    # eval_finetune.py) silently take the single-target path exactly as before --
-    # this function's return type/shape for that case is UNCHANGED.
     multi_target = args.task == "regression" and bool(getattr(args, "target_columns", None))
 
     if multi_target:
@@ -258,19 +217,7 @@ def build_records(args):
     # patch list. extract_bo_original_dataset.py/prepare_cmha_data.py save
     # image and mask/vessel/vesselness/axis patches side by side in the
     # same directory (same convention train_ae.py's split_files() already
-    # accounts for via is_companion_file()). This used to only exclude
-    # '_mask.npy'/'_mask.nii.gz', which was a real bug once BO patches
-    # started shipping '_vesselness.npy' files alongside '_mask.npy': every
-    # vesselness file was treated as its own candidate patch, failed the
-    # label lookup (e.g. "Tr0001_vesselness" isn't a real id), and doubled
-    # the "matched X / Y" denominator with a wall of spurious "missing
-    # label" warnings for HALF your files -- alarming, and not what's
-    # actually wrong (the real 1462 patches all still matched correctly;
-    # this cost you a confusing log and wasted glob/stat work, not bad
-    # data). is_companion_file() covers _mask/_vessel/_vesselness[_v2]/
-    # _axis/_artery via the same regex train_ae.py uses, and
-    # extra_suffixes=args.mask_suffix additionally covers any custom
-    # --mask_suffix that regex wouldn't otherwise recognize.
+    # accounts for via is_companion_file()).
     data_files = sorted(
         f for f in (
             glob.glob(os.path.join(args.data_dir, "*.npy")) +
@@ -311,16 +258,6 @@ def build_records(args):
         # ordering matters).
         records = apply_classification_labels(records, args.class_names_resolved)
 
-    # Checks the ACTUAL --mask_suffix list (default ['_mask']), not a
-    # hardcoded '_mask' -- checking only '_mask' would silently report the
-    # wrong count/warning for any run using e.g. --mask_suffix _vessel or
-    # --mask_suffix _mask _vessel (multiple suffixes), even though
-    # DownstreamDataset.__getitem__ itself already loads the right files
-    # per-suffix. A record counts as "has mask" here only if EVERY
-    # requested suffix is present -- matching what pool_type masked_avg/
-    # dual actually need (each missing suffix degrades that one channel to
-    # an all-ones fallback independently, but this top-line count is about
-    # whether the run has full mask coverage or is silently degrading).
     mask_suffixes = getattr(args, "mask_suffix", ["_mask"])
     n_with_mask = sum(
         1 for path, _target in records
@@ -597,14 +534,6 @@ def split_all_records(args):
     logic -- test_prefix/test_split vs. rotating nested-CV vs. val_prefix vs. plain
     n_folds vs. val_split -- exactly as build_dataloaders() uses it during training.
 
-    Factored out of build_dataloaders() so evaluate.py can call this ONE function to
-    reconstruct the IDENTICAL split at evaluation time, instead of re-deriving (a subset
-    of) this priority logic a second time and risking it drifting out of sync -- see
-    split_records_cv's docstring above for why that's a real, previously-hit failure mode
-    in this codebase, not just tidiness. evaluate.py needs this in full: a run trained
-    with --val_prefix, --test_prefix, or rotating --n_folds CV has a split that a naive
-    single-fraction reconstruction can't recover.
-
     Returns (train_records, val_records, test_records) -- test_records is [] whenever no
     held-out test set was configured or rotated in for this run.
     """
@@ -844,26 +773,20 @@ def build_dataloaders(args, cfg):
     val_ds = DownstreamDataset(val_records, cfg, args, aux=aux) if len(val_records) > 0 else None
     test_ds = DownstreamDataset(test_records, cfg, args, aux=aux) if len(test_records) > 0 else None
 
-    # BUG FIX: no worker_init_fn was passed here at all, so this training loader had
-    # the exact same frozen-augmentation bug as train_ae.py's (see _worker_init_fn's
-    # docstring) -- every finetune run that used --augmentations with the default
-    # --num_workers>0 replayed the identical flip/noise/smooth decision sequence
-    # every epoch, only reshuffled across samples. val_loader/test_loader use no
-    # augmentation (DownstreamDataset built with no transforms below) so this is a
-    # no-op for them, but passed for consistency/safety.
+    # reseed augmentations per worker and epoch
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True,
                                num_workers=args.num_workers, drop_last=True, pin_memory=True,
-                               worker_init_fn=_worker_init_fn if args.num_workers > 0 else None)
+                               worker_init_fn=worker_init_fn if args.num_workers > 0 else None)
     val_loader = None
     if val_ds is not None:
         val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False,
                                  num_workers=args.num_workers, drop_last=False, pin_memory=True,
-                                 worker_init_fn=_worker_init_fn if args.num_workers > 0 else None)
+                                 worker_init_fn=worker_init_fn if args.num_workers > 0 else None)
     test_loader = None
     if test_ds is not None:
         test_loader = DataLoader(test_ds, batch_size=args.batch_size, shuffle=False,
                                   num_workers=args.num_workers, drop_last=False, pin_memory=True,
-                                  worker_init_fn=_worker_init_fn if args.num_workers > 0 else None)
+                                  worker_init_fn=worker_init_fn if args.num_workers > 0 else None)
         with open(os.path.join(args.output_dir, "test_ids.json"), "w") as f:
             json.dump([os.path.basename(p) for p, _ in test_records], f, indent=2)
 

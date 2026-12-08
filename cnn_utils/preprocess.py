@@ -6,6 +6,30 @@ Part of the ft_utils package used by finetune.py.
 """
 import SimpleITK as sitk
 import numpy as np
+import os, re
+
+_COMPANION_RE = re.compile(r"_(mask|vessel|vesselness|axis|artery)(_[A-Za-z0-9]+)*$")   # also versioned: _vesselness_v2
+
+def is_companion_file(path, extra_suffixes=()):
+    """True for '<stem>_mask.npy', '<stem>_vessel.npy', '<stem>_vesselness.npy', '<stem>_vesselness_v2.npy',
+    '<stem>_axis.npy', ... and for any '<stem><suffix>.npy' with a suffix in extra_suffixes.
+
+    Strips '.npy' or '.nii.gz' before matching -- without stripping '.gz'
+    too, '<stem>_mask.nii.gz' would never match (the regex anchors on
+    end-of-string with '$', and '.nii.gz' would still be trailing). This
+    only mattered once finetune.py started reusing this function for its
+    own build_records(), which (unlike train_ae.py's own patch_dir) also
+    supports .nii.gz patches.
+    """
+    base = os.path.basename(path)
+    if base.endswith(".npy"):
+        stem = base[:-len(".npy")]
+    elif base.endswith(".nii.gz"):
+        stem = base[:-len(".nii.gz")]
+    else:
+        stem = base
+    return bool(_COMPANION_RE.search(stem)) or any(stem.endswith(x) for x in extra_suffixes if x)
+
 
 
 def normalize_volume(arr, cfg, args):
@@ -15,8 +39,7 @@ def normalize_volume(arr, cfg, args):
 
     input_norm:
         hu:
-            Input is raw CT in HU. Apply the SAME HU window used during
-            pretraining.
+            Input is raw CT in HU. Apply the SAME HU window from config.
 
         none:
             Do not modify intensities.

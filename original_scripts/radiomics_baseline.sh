@@ -21,6 +21,13 @@ BO="/scratch/cs/medai/ratheeh1/bo_data_o"
 CMHA="/scratch/cs/medai/ratheeh1/CMHA_data"
 RU="/scratch/cs/medai/ratheeh1/ru_data"
 
+python ia_stability/radiomics_features.py --out_dir "runs_rupture/radiomics_120" --workers 8 --window 120,600 \
+  --set "internal=$BO/patches_05_32=$BO/labels_with_rupture.csv" \
+  --set "boext=$BO/external/patches_05_32=$BO/external/labels_with_rupture.csv" \
+  --set "cmha=$CMHA/patches_05_32=$CMHA/statistical_results/labels_with_rupture.csv" \
+  --set "ru=$RU/patches_05_32=$RU/labels_with_rupture.csv" \
+  --set "ru_sacc=$RU/patches_05_32=$RU/labels_saccular.csv"
+
 python ia_stability/radiomics_baseline.py \
   --internal "$BO/radiomics_120.csv" \
   --external "boext=$BO/external/radiomics_120.csv" \

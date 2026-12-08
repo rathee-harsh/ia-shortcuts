@@ -4,15 +4,13 @@ Mask channels and spatial regions, all computed on the UN-augmented patch:
 (load_mask_channels), --context_ablation keep/hide with --context_region mask|sphere
 (compute_context_keep), the minimum-enclosing-sphere code, and pre-flight
 checks / per-split region statistics.
-
-Part of the ft_utils package used by finetune.py.
 """
 import os
 
 import SimpleITK as sitk
 import numpy as np
 
-from ft_utils.preprocess import center_crop_or_pad, get_named_mask_path, resample_isotropic
+from preprocess import center_crop_or_pad, get_named_mask_path, resample_isotropic
 
 
 def dilate_mask_mm(mask, radius_mm, spacing_mm):

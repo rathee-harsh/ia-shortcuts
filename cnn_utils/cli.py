@@ -7,8 +7,6 @@ import argparse
 
 import torch
 
-from ft_utils.model import VAE_REMOVED_MSG
-
 
 def _encoder_arch_arg(value):
     """argparse type for --encoder_arch: 'ae' only. 'vae' gets an explicit
@@ -16,17 +14,15 @@ def _encoder_arch_arg(value):
     v = str(value).lower()
     if v == "ae":
         return "ae"
-    if v == "vae":
-        raise argparse.ArgumentTypeError(VAE_REMOVED_MSG)
     raise argparse.ArgumentTypeError(f"invalid choice: {value!r} (only 'ae' is supported)")
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Fine-tune a pretrained AE encoder for downstream prediction.")
+    p = argparse.ArgumentParser(description="Train a CNN model (from scratch or a pretrained encoder) for downstream prediction.")
 
     # Pretrained encoder
     p.add_argument("--run_dir", type=str, default=None,
-                    help="Folder with config.json and a checkpoint from train_ae.py. "
+                    help="Folder with config.json and a checkpoint of the trained AE "
                          "Required when --model_type pretrained; unused (and not needed) for "
                          "scratch/finetuned/ctfm -- see --encoder_arch and friends for configuring a "
                          "scratch encoder's architecture directly, with no pretrained run at all.")
@@ -89,7 +85,7 @@ def parse_args():
     p.add_argument("--norm_hu_max", type=float, default=700.0)
 
     # Downstream data
-    p.add_argument("--data_dir", type=str, required=True, help="Folder of downstream .nii.gz volumes")
+    p.add_argument("--data_dir", type=str, required=True, help="Folder of downstream .npy volumes")
     p.add_argument("--labels_csv", type=str, required=True)
     p.add_argument("--id_column", type=str, default="name",
                     help="CSV column whose values match the .nii.gz filenames (without extension) in --data_dir")
@@ -475,7 +471,7 @@ def parse_args():
                          "distance in mm from the aneurysm mask surface (dist = EDT of "
                          "mask==0, so dist is 0 inside the aneurysm). Applied identically to "
                          "train, val, test AND any external set (it is saved in config.json and "
-                         "eval_finetune.py / the analyze scripts re-apply it from there). "
+                         "eval scripts re-apply it from there). "
                          "none (default): no ablation. keep: keep voxels with dist <= "
                          "--context_radius_mm, replace the rest by the fill value (r=0 -> "
                          "aneurysm only; larger r adds surroundings). hide: replace voxels with "

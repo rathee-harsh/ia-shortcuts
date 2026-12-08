@@ -77,11 +77,11 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-import finetune as ft
-from ft_utils.cli import parse_args
-from ft_utils.masks import validate_context_masks, validate_injection_masks
-from ft_utils.data import DownstreamDataset, build_records, record_case_id
-from ft_utils.metrics import classification_predictions_df, classification_prob_metrics
+import ia_stability.train_cnn as ft
+from cnn_utils.cli import parse_args
+from cnn_utils.masks import validate_context_masks, validate_injection_masks
+from cnn_utils.data import DownstreamDataset, build_records, record_case_id
+from cnn_utils.metrics import classification_predictions_df, classification_prob_metrics
 
 
 def parse_lr_args(argv):

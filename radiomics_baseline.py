@@ -3,33 +3,31 @@
 Radiomics baselines for rupture status, trained on the PyRadiomics CSVs written by
 radiomics_features.py (columns case_id, ruptured, n_vox_ia, ia__<class>_<feature>).
 
-Models (same protocol as the deep models: fit on Bo Tr, choose hyper-parameters on Bo Ts by
-AUROC, then apply the frozen model to every external set):
-    rad_shape_lr    the 14 PyRadiomics shape features -> L2 logistic regression   (main)
-    rad_all_lasso   all 107 features (shape + first-order + texture) -> L1 (LASSO) logistic
-                    regression, as in Xie et al. 2023 (selection and model in one step)
-    rad_shape_gbt   the 14 shape features -> gradient boosting (HistGradientBoostingClassifier)
-    rad_all_gbt     all 107 features      -> gradient boosting
-                    (non-linear check: is the linear baseline weak only because it is linear?)
+Models (same protocol as the CNNs: fit on Bo Tr, choose hyper-parameters on Bo Ts by AUROC,
+then apply the frozen model to every external set):
+    rad_shape_lr    the 14 PyRadiomics shape features -> L2 logistic regression
+    rad_all_lr      all 107 features (shape + first-order + texture) -> L2 logistic regression
+    rad_shape_gbt, rad_all_gbt   gradient boosting on the same features
 Preprocessing (fitted on Tr only): rows without a label dropped; size-type shape features
 (volumes, areas, diameters, axis lengths) log-transformed; features constant or entirely
-missing in Tr dropped; class_weight balanced. LR: NaN/inf -> Tr median, standardised.
-GBT: no scaling/imputation needed (trees; NaN handled natively); small grid of depth /
-learning rate / number of trees; importance = permutation importance (AUROC drop) on Ts.
+missing in Tr dropped; class_weight balanced. LR: NaN/inf -> Tr median, standardised,
+C from 25 log-spaced values in [1e-4, 1e2].
 
 Outputs: <out_root>/<model>/
     train_predictions.csv, val_predictions.csv (= Bo Ts), eval/<set>_predictions.csv
-    model.json  (features used, chosen hyper-parameters, validation curve; LR: coefficients
-                 and non-zero features; GBT: permutation importances)
-Same predictions schema as the deep models (case_id, split, label, prob_positive, ...), so
-collect_rupture_results.py picks them up (family 'hc', config = model name) when
-<out_root> is runs_rupture/handcrafted.
+    model.json  (features used, chosen hyper-parameters, validation curve, LR coefficients)
+Same predictions schema as the CNNs (case_id, split, label, prob_positive, ...), so
+collect_rupture_stats.py picks them up (family 'hc', config = model name).
+
+To apply already trained LR models instead of refitting (e.g. to a new external set):
+  python radiomics_baseline.py --internal <Bo CSV> --external new=<CSV> --models rad_all_lr \\
+      --saved rad_all_lr=runs_rupture/handcrafted_all_lr --out_root <out>
 
 Usage:
   python radiomics_baseline.py --internal /path/bo_data_o/radiomics.csv \\
       --external boext=/path/bo_data_o/external/radiomics.csv \\
       --external cmha=/path/CMHA_data/radiomics.csv \\
-      --out_root runs_rupture/handcrafted
+      --models rad_shape_lr rad_all_lr --out_root runs_rupture/handcrafted
 """
 import os
 import json
@@ -155,7 +153,11 @@ def main():
     ap.add_argument("--train_prefix", default="Tr")
     ap.add_argument("--val_prefix", default="Ts")
     ap.add_argument("--models", nargs="+", choices=list(MODELS), default=list(MODELS))
+    ap.add_argument("--saved", action="append", default=[],
+                    help="MODEL=DIR: use the already trained LR model in DIR/model.json instead of "
+                         "refitting (repeatable). The Tr preprocessing is rebuilt from --internal.")
     a = ap.parse_args()
+    saved = dict(s.split("=", 1) for s in a.saved)
 
     df = load(a.internal, "internal")
     tr = df[df.case_id.str.startswith(a.train_prefix)].reset_index(drop=True)
@@ -183,11 +185,21 @@ def main():
     rows = []
     for m in a.models:
         fset, kind = MODELS[m]
-        prep = Prep().fit(transform(tr, feats[fset]))
-        cols = prep.cols
-        info = {"features": cols, "dropped_in_tr": prep.dropped,
-                "log_transformed": [c for c in cols if c in LOG_COLS]}
-        if kind == "gbt":
+        if m in saved:                                       # already trained model: no fitting
+            with open(os.path.join(saved[m], "model.json")) as f:
+                info = json.load(f)
+            cols = list(info["features"])
+            prep = Prep().fit(transform(tr, cols))
+            w = np.array([info["coef_standardised"][c] for c in cols])
+            predict = lambda d, prep=prep, cols=cols, w=w, b=float(info["intercept"]): \
+                1.0 / (1.0 + np.exp(-(prep(transform(d, cols)) @ w + b)))
+            msg = f"saved model from {saved[m]} (C={info['C']:.3g}, not refitted)"
+            top_msg, hp_val = None, f"C={info['C']:.3g} (saved)"
+        elif kind == "gbt":
+            prep = Prep().fit(transform(tr, feats[fset]))
+            cols = prep.cols
+            info = {"features": cols, "dropped_in_tr": prep.dropped,
+                    "log_transformed": [c for c in cols if c in LOG_COLS]}
             raw = lambda d: transform(d, cols).values           # NaN kept (native in HistGBT)
             clf, hp, curve = fit_gbt(raw(tr), ytr, raw(va), yva)
             predict = lambda d: clf.predict_proba(raw(d))[:, 1]
@@ -202,6 +214,10 @@ def main():
                       ", ".join(f"{c[4:]} {imp[c]:.3f}" for c in top)
             hp_val = str(hp)
         else:
+            prep = Prep().fit(transform(tr, feats[fset]))
+            cols = prep.cols
+            info = {"features": cols, "dropped_in_tr": prep.dropped,
+                    "log_transformed": [c for c in cols if c in LOG_COLS]}
             Xtr, Xva = prep(transform(tr, cols)), prep(transform(va, cols))
             clf, C, curve = fit_lr(Xtr, ytr, Xva, yva, kind)
             predict = lambda d: clf.predict_proba(prep(transform(d, cols)))[:, 1]

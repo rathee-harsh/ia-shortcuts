@@ -2,27 +2,22 @@
 """
 Score every trained rupture model on the external test sets.
 
-Finds every run that has config.json + best_model.pt under
-    <root>/cls/<CONFIG>/seed<N>/     (finetune.py runs)
-    <root>/probes/<CONFIG>/          (frozen_finetune.py probes; their best_model.pt is a
-                                      finetune-format checkpoint with the logistic regression
-                                      folded into a linear head)
-rebuilds each model EXACTLY from its own config.json (architecture, HU window, input
-channels / mask injection, mask dilation, context ablation, pooling, head) and writes
+Finds every run under <root>/cls/<CONFIG>/seed<N>/ that has config.json + best_model.pt,
+rebuilds the model from its own config.json (architecture, HU window, input channels / mask
+injection, context ablation, pooling, head) and writes
 
     <run>/eval/<set>_predictions.csv   case_id, split, label (1 = positive class),
                                        prob_positive, true_class, pred_class, prob_<class>
     <run>/eval/<set>_metrics.json      n, n_pos, auroc, auprc, brier, accuracy
 
-which collect_rupture_results.py picks up as split 'eval/<set>'.
+which collect_rupture_stats.py picks up as split 'eval/<set>'.
 
-External sets are given as NAME=PATCH_DIR=LABELS_CSV (labels in the internal format:
-columns id, ruptured with no/yes; blank = excluded). Make them with
-prepare_external_labels.py.
+External sets are given as NAME=PATCH_DIR=LABELS_CSV (labels: columns id, ruptured with
+no/yes; blank = excluded).
 
 Example:
-  python eval_external.py --root runs_rupture \
-      --external boext=/scratch/.../bo_data_o/external/patches_05_32=runs_rupture/external_labels/boext_labels.csv \
+  python eval_external_rupture.py --root runs_rupture \\
+      --external boext=/scratch/.../bo_data_o/external/patches_05_32=runs_rupture/external_labels/boext_labels.csv \\
       --external cmha=/scratch/.../CMHA_data/patches_05_32=runs_rupture/external_labels/cmha_labels.csv
 """
 import os
@@ -33,14 +28,15 @@ import copy
 import argparse
 from types import SimpleNamespace
 
+from cnn_utils import data as _ftd, masks as _ftk, metrics as _ftx
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-# finetune.py was modularised into ft_utils/: collect the building blocks under one name
+# cnn_utils building blocks, collected under one name
 from types import SimpleNamespace as _NS                        # noqa: E402
-from ft_utils import data as _ftd, masks as _ftk, metrics as _ftx, model as _ftm  # noqa: E402
+from cnn_utils import model as _ftm  # noqa: E402
 ft = _NS(**{k: v for mod in (_ftm, _ftd, _ftk, _ftx) for k, v in vars(mod).items() if not k.startswith("__")})
 
 
@@ -58,8 +54,8 @@ def build_model(args, device):
     if args.model_type == "ctfm":
         encoder, cfg = ft.load_encoder(args, cfg)   # CT-FM architecture (weights overwritten below)
     else:
-        # pretrained / scratch / finetuned AE: same architecture, decoder freed BEFORE loading,
-        # because finetune.py saved the checkpoint after freeing it.
+        # MONAI AutoEncoder encoder; the decoder is freed BEFORE loading, because
+        # train_cnn.py saves the checkpoint without it.
         full = ft.build_architecture(cfg)
         ft.free_decoder_if_unused(full, cfg)
         encoder = ft.PretrainedEncoder(full, "ae", sparsity=getattr(cfg, "sparsity", "none"),
