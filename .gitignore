@@ -1,0 +1,62 @@
+# ---------------------------------------------------------------------------
+# Container: several GB, rebuilt from conda.def + environment_*.yml
+# ---------------------------------------------------------------------------
+*.sif
+apptainer_cache/
+apptainer_tmp/
+
+# ---------------------------------------------------------------------------
+# Data and anything derived from it -- never in git (may contain patient data / case IDs)
+# ---------------------------------------------------------------------------
+data/
+*.npy
+*.npz
+*.nrrd
+*.nii
+*.nii.gz
+*.dcm
+*.mrk.json
+DICOMDIR
+*.csv
+*.zip
+*.7z
+*.tar
+*.tar.gz
+
+# ---------------------------------------------------------------------------
+# Model outputs: ignore everything under runs_rupture/ EXCEPT the small files that
+# describe the models (training settings, radiomics coefficients)
+# ---------------------------------------------------------------------------
+runs/**
+runs_rupture/**
+!runs_rupture/**/
+!runs_rupture/cls/*/seed*/config.json
+!runs_rupture/handcrafted_*/model.json
+
+# checkpoints anywhere else
+*.pt
+*.pth
+*.ckpt
+
+# ---------------------------------------------------------------------------
+# Results, logs, test runs
+# ---------------------------------------------------------------------------
+results/
+logs/
+smoke_out/
+test_run/
+*.log
+*.out
+
+# ---------------------------------------------------------------------------
+# Python, caches, editors
+# ---------------------------------------------------------------------------
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.mpl/
+.cache/
+.vscode/
+.idea/
+*.swp
+.DS_Store
