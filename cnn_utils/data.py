@@ -14,7 +14,7 @@ import pandas as pd
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from masks import (
+from cnn_utils.masks import (
     apply_context_keep,
     compute_context_keep,
     context_ablation_active,
@@ -24,8 +24,8 @@ from masks import (
     validate_context_masks,
     validate_injection_masks,
 )
-from preprocess import get_named_mask_path, is_companion_file, load_and_preprocess
-from augment import build_intensity_transforms, build_spatial_transforms, worker_init_fn
+from cnn_utils.preprocess import get_named_mask_path, is_companion_file, load_and_preprocess
+from cnn_utils.augment import build_intensity_transforms, build_spatial_transforms, worker_init_fn
 # --------------------------------------------------------------------------
 # Dataset
 # --------------------------------------------------------------------------

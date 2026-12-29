@@ -8,7 +8,7 @@ import pandas as pd
 import torch
 import torch.nn as nn
 
-from data import record_case_id
+from cnn_utils.data import record_case_id
 
 
 def classification_prob_metrics(labels, probs, positive_idx=None):

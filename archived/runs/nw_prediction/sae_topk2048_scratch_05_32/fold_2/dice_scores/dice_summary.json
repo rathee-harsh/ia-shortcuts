@@ -1,0 +1,10 @@
+{
+  "n_samples_scored": 21,
+  "n_samples_missing_reference": 0,
+  "saliency_method": "gradient",
+  "reference_suffix": "_neck",
+  "soft_dice_mean": 0.08631881873525898,
+  "soft_dice_std": 0.0941777698155711,
+  "hard_dice_size_matched_mean": 0.15383009988686322,
+  "hard_dice_size_matched_std": 0.1794034630143421
+}

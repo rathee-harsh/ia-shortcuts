@@ -1,0 +1,58 @@
+{
+  "model_name": "sae_topk32_scratch_05_32",
+  "n_folds": 5,
+  "per_fold_mean_std": {
+    "mae": {
+      "mean": 0.9740340828895568,
+      "std": 0.14630859460873233
+    },
+    "median_absolute_error": {
+      "mean": 0.8403675556182861,
+      "std": 0.24639123756673686
+    },
+    "rmse": {
+      "mean": 1.2310604572296142,
+      "std": 0.16406232547188607
+    },
+    "r2": {
+      "mean": 0.189739191532135,
+      "std": 0.15789590225600322
+    },
+    "pearson_r": {
+      "mean": 0.4346575319766998,
+      "std": 0.20070062836384836
+    },
+    "spearman_r": {
+      "mean": 0.29818181818181816,
+      "std": 0.23537770681948603
+    },
+    "categorical_accuracy": {
+      "mean": 0.6952380952380952,
+      "std": 0.06459361888690729
+    }
+  },
+  "pooled": {
+    "n_samples": 105,
+    "mae": 0.9740341019047619,
+    "median_absolute_error": 0.8845236000000001,
+    "rmse": 1.24194458314407,
+    "r2": 0.2740681020820651,
+    "pearson_r": 0.5389586993496693,
+    "spearman_r": 0.3395604395604396
+  },
+  "categorical_accuracy_pooled": 0.6952380952380952,
+  "per_class_pooled": {
+    "narrow": {
+      "precision": NaN,
+      "recall": 0.0,
+      "f1": NaN,
+      "support": 32
+    },
+    "wide": {
+      "precision": 0.6952380952380952,
+      "recall": 1.0,
+      "f1": 0.8202247191011236,
+      "support": 73
+    }
+  }
+}

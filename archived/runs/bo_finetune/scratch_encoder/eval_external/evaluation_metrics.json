@@ -1,0 +1,40 @@
+{
+  "n_samples": 99,
+  "mae": 60.86067581176758,
+  "median_absolute_error": 19.67364501953125,
+  "rmse": 132.5139923095703,
+  "r2": 0.9617162942886353,
+  "pearson_r": 0.98394775390625,
+  "pearson_p": 0.0,
+  "spearman_r": 0.9478879031829582,
+  "spearman_p": 5.5661557082811065e-50,
+  "log1p_mae": 0.2619725167751312,
+  "smape_percent": 25.960308074951172,
+  "mean_baseline_mae": 295.63934975031805,
+  "mean_baseline_rmse": 677.5650883107897,
+  "median_baseline_mae": 224.15618818650097,
+  "median_baseline_rmse": 696.047464078269,
+  "mae_improvement_vs_mean": 0.7941387847620169,
+  "mae_improvement_vs_median": 0.7284898699243999,
+  "categorical_accuracy": 0.8282828282828283,
+  "categorical_per_class": {
+    "small": {
+      "precision": 0.8,
+      "recall": 0.75,
+      "f1": 0.7741935483870969,
+      "support": 32
+    },
+    "medium": {
+      "precision": 0.8448275862068966,
+      "recall": 0.8596491228070176,
+      "f1": 0.8521739130434783,
+      "support": 57
+    },
+    "large": {
+      "precision": 0.8181818181818182,
+      "recall": 0.9,
+      "f1": 0.8571428571428572,
+      "support": 10
+    }
+  }
+}

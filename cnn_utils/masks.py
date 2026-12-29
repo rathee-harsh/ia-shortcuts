@@ -10,7 +10,7 @@ import os
 import SimpleITK as sitk
 import numpy as np
 
-from preprocess import center_crop_or_pad, get_named_mask_path, resample_isotropic
+from cnn_utils.preprocess import center_crop_or_pad, get_named_mask_path, resample_isotropic
 
 
 def dilate_mask_mm(mask, radius_mm, spacing_mm):
