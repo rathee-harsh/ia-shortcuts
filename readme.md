@@ -20,6 +20,9 @@ external CTA test sets. RB is a longitudinal MRI (TOF-MRA) dataset with stabilit
 | `collect_saliency.py` | Stacks the saliency summaries of `gradcam_rupture.py` (all methods, configs, sets) into two tables. |
 | `collect_rupture_stats.py` | All metrics from the prediction files: AUROC with patient-clustered bootstrap CIs, seed ensembles, model comparisons. |
 | `rb_summary.py` | RB transfer result: AUROC (stable vs unstable) of the Bo-trained shape models with a bootstrap CI. |
+| `prepare_secdata_patches.py` | SECDATA: cuts one 64³ patch per aneurysm from a table (.csv); the table gives the path of each aneurysm's `.mrk.json` point (`fpath`), the CT is found next to it. Writes `data/patches_05_32/`, `data/labels.csv`. |
+| `prepare_secdata_masks.py` | SECDATA: converts the segmentations into `<id>_mask.npy` on the same patch grid. See the comment at the top for the expected file naming. |
+| `run_secdata.sh` | SECDATA: runs everything in order (patches, masks, evaluation of all models, Grad-CAM, radiomics, stats); usage in the comment at the top. |
 | `conda.def`, `environment_ia.yml`, `environment_radiomics.yml` | Recipe of the container: `ia` env (PyTorch, MONAI, …) and `radiomics` env (Python 3.11, pyradiomics 3.0.1). |
 | `env.sif` | The built container (Apptainer/Singularity). `python` inside it is the `ia` env; radiomics: `/opt/conda/envs/radiomics/bin/python`. |
 
