@@ -42,7 +42,7 @@ set -euo pipefail
 mkdir -p logs
 
 # ---------------- EDIT THESE ----------------
-CODE=${CODE:-ia_stability}                              # folder with train_cnn.py, cnn_utils/, ...
+CODE=${CODE:-.}                              # folder with train_cnn.py, cnn_utils/, ...
 ROOT=${ROOT:-runs_rupture}                              # all models and results
 BO="/scratch/cs/medai/ratheeh1/bo_data_o"
 CMHA="/scratch/cs/medai/ratheeh1/CMHA_data"
