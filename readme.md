@@ -26,6 +26,19 @@ external CTA test sets. RB is a longitudinal MRI (TOF-MRA) dataset with stabilit
 | `conda.def`, `environment_ia.yml`, `environment_radiomics.yml` | Recipe of the container: `ia` env (PyTorch, MONAI, …) and `radiomics` env (Python 3.11, pyradiomics 3.0.1). |
 | `env.sif` | The built container (Apptainer/Singularity). `python` inside it is the `ia` env; radiomics: `/opt/conda/envs/radiomics/bin/python`. |
 
+## Input data for `train_cnn.py`
+
+```
+<data_dir>/
+  <id>.npy          CTA patch: float32, raw HU, shape 64x64x64 (z, y, x), 0.5 mm isotropic
+                    (32 mm cube) centred on the aneurysm, LPS orientation
+  <id>_mask.npy     aneurysm mask, same grid, 0/1 -- needed by the shape model and the
+                    context ablations (keep / hide)
+<labels_csv>        columns id, ruptured (no / yes); id = patch file name without .npy
+```
+
+`--val_prefix Ts` takes every id starting with `Ts` as the validation set (Bo: `Tr*` / `Ts*`).
+
 ## Settings and experiments
 
 All training options and their defaults are defined in `cnn_utils/cli.py`
