@@ -1,5 +1,8 @@
 # Shortcuts in deep learning models for intracranial aneurysm rupture status classification
 
+To see how to run the models, read the comments at the top of `run_secdata.sh` (SECDATA cases)
+and `thesis_experiments.sh` (training and evaluation as done for the thesis).
+
 ## Background
 
 CNNs and radiomics models were trained to classify intracranial aneurysms as ruptured or
